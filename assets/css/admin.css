@@ -1,0 +1,198 @@
+.bascf7-page-title {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	flex-wrap: wrap;
+	margin: 0 0 26px;
+}
+
+.bascf7-page-title-text {
+	display: inline-block;
+	font-size: 24px;
+	line-height: 1.25;
+	font-weight: 600;
+}
+
+.bascf7-version-badge {
+	display: inline-block;
+	padding: 1px 9px;
+	border: 1px solid #dcdcde;
+	border-radius: 999px;
+	background: #fff;
+	color: #50575e;
+	font-size: 12px;
+	line-height: 1.8;
+	font-weight: 600;
+}
+
+.bascf7-card {
+	background: #f0f0f1;
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+}
+
+.bascf7-settings-card {
+	max-width: 1200px;
+	padding: 16px 24px 8px;
+}
+
+.bascf7-form-table {
+	margin-top: 0;
+}
+
+.bascf7-form-table th {
+	width: 240px;
+	padding-top: 18px;
+	padding-bottom: 18px;
+	font-size: 14px;
+	line-height: 1.5;
+	font-weight: 600;
+}
+
+.bascf7-form-table td {
+	padding-top: 18px;
+	padding-bottom: 18px;
+	font-size: 14px;
+	line-height: 1.6;
+}
+
+.bascf7-form-table label {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	font-size: 14px;
+	font-weight: 500;
+}
+
+.bascf7-form-table input[type="checkbox"] {
+	margin: 0;
+}
+
+.bascf7-form-table .description {
+	margin: 8px 0 0;
+	max-width: 780px;
+	font-size: 13px;
+	line-height: 1.6;
+	color: #646970;
+}
+
+.bascf7-settings-card .submit {
+	margin: 0;
+	padding: 8px 0 18px;
+}
+
+.bascf7-stats {
+	margin-top: 22px;
+	max-width: 1200px;
+}
+
+.bascf7-stats-grid {
+	display: grid;
+	grid-template-columns: repeat(2, minmax(0, 1fr));
+	gap: 18px;
+	align-items: start;
+}
+
+.bascf7-stats-card {
+	padding: 18px 18px 12px;
+}
+
+.bascf7-stats-card h2 {
+	margin: 0 0 14px;
+	font-size: 18px;
+	line-height: 1.35;
+	font-weight: 600;
+}
+
+.bascf7-stats-table {
+	margin: 0;
+	border: 0;
+	box-shadow: none;
+}
+
+.bascf7-stats-table th,
+.bascf7-stats-table td {
+	font-size: 13px;
+	line-height: 1.5;
+}
+
+.bascf7-stats-table thead th {
+	font-weight: 600;
+}
+
+.bascf7-stats-form {
+	margin-top: 12px;
+}
+
+.bascf7-stats-form p {
+	margin: 0;
+}
+
+.bascf7-donate {
+	margin-top: 18px;
+	max-width: 1200px;
+	padding-left: 2px;
+	text-align: left;
+}
+
+.bascf7-donate .button-link {
+	padding-left: 0;
+	height: auto;
+	line-height: 1.5;
+	font-size: 13px;
+	text-decoration: none;
+}
+
+.bascf7-donate-wallet {
+	margin-top: 6px;
+	font-size: 12px;
+	line-height: 1.6;
+	color: #50575e;
+}
+
+.bascf7-donate-label {
+	margin-right: 6px;
+}
+
+.bascf7-donate-wallet code {
+	font-size: 12px;
+	word-break: break-all;
+}
+
+@media screen and (max-width: 960px) {
+	.bascf7-settings-card {
+		padding-left: 18px;
+		padding-right: 18px;
+	}
+
+	.bascf7-stats-grid {
+		grid-template-columns: 1fr;
+	}
+}
+
+@media screen and (max-width: 782px) {
+	.bascf7-page-title {
+		margin-bottom: 22px;
+	}
+
+	.bascf7-page-title-text {
+		font-size: 22px;
+	}
+
+	.bascf7-form-table th,
+	.bascf7-form-table td {
+		display: block;
+		width: 100%;
+		padding-top: 12px;
+		padding-bottom: 12px;
+	}
+
+	.bascf7-form-table th {
+		padding-bottom: 4px;
+	}
+
+	.bascf7-settings-card {
+		padding-top: 8px;
+	}
+}
