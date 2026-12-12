@@ -206,7 +206,7 @@ class BASCF7_Antispam {
 	}
 
 	public function filter_spam( $spam, $submission ) {
-		if ( $spam || ! $this->is_front_enabled() ) {
+		if ( $spam || ! $this->is_submission_enabled() ) {
 			return $spam;
 		}
 
@@ -241,7 +241,11 @@ class BASCF7_Antispam {
 
 
 	public function maybe_block_legacy_submit_early() {
-		if ( ! $this->is_front_enabled() || ! $this->is_legacy_submit_request() ) {
+		if ( ! $this->is_submission_enabled() || ! $this->is_legacy_submit_request() ) {
+			return;
+		}
+
+		if ( is_admin() && ! $this->is_legacy_admin_ajax_submit() ) {
 			return;
 		}
 
@@ -270,7 +274,7 @@ class BASCF7_Antispam {
 	}
 
 	public function before_send_mail( $contact_form, &$abort = false, $submission = null ) {
-		if ( ! $this->is_front_enabled() ) {
+		if ( ! $this->is_submission_enabled() ) {
 			return;
 		}
 
@@ -323,6 +327,23 @@ class BASCF7_Antispam {
 
 	private function is_legacy_ajax_submit() {
 		return '' !== $this->posted_value( '_wpcf7_is_ajax_call' );
+	}
+
+	private function is_legacy_admin_ajax_submit() {
+		if ( ! defined( 'DOING_AJAX' ) || ! DOING_AJAX || ! $this->is_legacy_ajax_submit() ) {
+			return false;
+		}
+
+		if ( ! isset( $_REQUEST['action'] ) || ! is_string( $_REQUEST['action'] ) ) {
+			return false;
+		}
+
+		$action = wp_unslash( $_REQUEST['action'] );
+		if ( $action !== sanitize_key( $action ) ) {
+			return false;
+		}
+
+		return 'wpcf7' === $action || 0 === strpos( $action, 'wpcf7_' );
 	}
 
 	private function mark_legacy_nonajax_spam( $result ) {
@@ -397,6 +418,10 @@ class BASCF7_Antispam {
 			return false;
 		}
 
+		return BASCF7_Core::is_cf7_enabled();
+	}
+
+	private function is_submission_enabled() {
 		return BASCF7_Core::is_cf7_enabled();
 	}
 
@@ -714,33 +739,11 @@ class BASCF7_Antispam {
 		return false !== strpos( $uri, '/wp-json/contact-form-7/' );
 	}
 
-	private function has_any_antispam_marker() {
-		return '' !== $this->posted_value( self::TOKEN_FIELD )
-			|| '' !== $this->posted_value( self::HP_NAME_FIELD )
-			|| '' !== $this->posted_value( self::Q_FIELD )
-			|| '' !== $this->posted_value( self::JS_FIELD )
-			|| '' !== $this->posted_value( self::TS_FIELD )
-			|| '' !== $this->posted_value( self::Y_FIELD )
-			|| '' !== $this->posted_value( self::D_FIELD )
-			|| '' !== $this->posted_value( self::B_FIELD )
-			|| '' !== $this->posted_value( self::BM_FIELD );
-	}
-
 	private function check_request() {
 		$result = array(
 			'spam'   => false,
 			'reason' => '',
 		);
-
-		if ( '' === $this->posted_value( '_wpcf7' ) ) {
-			$this->log_debug( 'check_request_skip', array( 'reason' => 'missing_wpcf7_marker' ) );
-			return $result;
-		}
-
-		if ( $this->is_rest_feedback_request() && ! $this->has_any_antispam_marker() ) {
-			$this->log_debug( 'check_request_skip', array( 'reason' => 'rest_request_without_antispam_markers' ) );
-			return $result;
-		}
 
 		$unit_tag = $this->normalize_unit_tag( $this->posted_value( '_wpcf7_unit_tag' ) );
 		$token = $this->sanitize_token( $this->posted_value( self::TOKEN_FIELD ) );

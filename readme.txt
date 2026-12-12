@@ -1,10 +1,10 @@
 === Berestov Anti-spam for Contact Form 7 ===
 Contributors: andreyberestov
-Tags: contact form 7, anti-spam, spam protection, antispam, cf7
+Tags: contact form 7, anti-spam, spam protection, forms, cf7
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.0
-Stable tag: 1.0.35
+Stable tag: 1.0.38
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Donate link: https://www.myetherwallet.com/#send/0x37385DA1388F2921583d4750FB44Def7D76cAb23
@@ -47,6 +47,15 @@ No. It integrates through hooks and front-end injection only.
 Yes. The script requests a fresh anti-spam challenge for rendered forms, so cached HTML is less likely to cause stale hidden values.
 
 == Changelog ==
+
+= 1.0.38 =
+* Restricted legacy AJAX early blocking to CF7 actions.
+
+= 1.0.37 =
+* Fixed CF7 submission checks in admin AJAX contexts and legacy AJAX early blocking.
+
+= 1.0.36 =
+* Fixed CF7 anti-spam bypasses when required protection data is missing.
 
 = 1.0.35 =
 * Refined public request parsing to read only expected anti-spam fields.
@@ -120,6 +129,15 @@ Yes. The script requests a fresh anti-spam challenge for rendered forms, so cach
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.38 =
+Prevents legacy AJAX checks from intercepting unrelated actions.
+
+= 1.0.37 =
+Protects CF7 submissions handled through admin AJAX.
+
+= 1.0.36 =
+Blocks CF7 submissions missing required anti-spam data.
 
 = 1.0.35 =
 Uses stricter allowlisted request parsing.
