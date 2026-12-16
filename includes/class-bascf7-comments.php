@@ -10,6 +10,7 @@ class BASCF7_Comments {
 
 	private $script_enqueued = false;
 	private $request_data = null;
+	private $request_fields = null;
 	private $challenge_cache = array();
 	private $stats_counted = false;
 
@@ -45,26 +46,21 @@ class BASCF7_Comments {
 			'publicUrl' => home_url( '/' ),
 			'action' => BASCF7_Antispam::AJAX_ACTION,
 			'frontAction' => BASCF7_Antispam::FRONT_ACTION,
+			'maxAge' => BASCF7_Core::max_age(),
 			'refreshEvents' => array( 'wpcf7invalid','wpcf7spam','wpcf7mailsent','wpcf7mailfailed' ),
 		) );
 	}
 
 	private function controls_html( $unit_tag, $challenge ) {
 		$controls  = '<span class="bascf7-controls" data-bascf7-controls="1" data-bascf7-unit-tag="' . esc_attr( $unit_tag ) . '" data-bascf7-ready="1">';
-		$controls .= '<span class="bascf7-hp-wrap" style="display:none !important; visibility:hidden !important; margin:0 !important; padding:0 !important; position:absolute !important; left:-9999px !important;" aria-hidden="true">';
-		$controls .= '<label>' . esc_html__( 'Leave this field empty', 'berestov-anti-spam-for-contact-form-7' ) . ' <input type="text" class="bascf7-hp" name="' . esc_attr( $challenge['hp_name'] ) . '" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false" inputmode="text" tabindex="-1" /></label>';
+		$controls .= '<span style="display:none !important; visibility:hidden !important; margin:0 !important; padding:0 !important; position:absolute !important; left:-9999px !important;" aria-hidden="true">';
+		$controls .= '<input type="text" data-bascf7-field="1" name="' . esc_attr( $challenge['items'][0][0] ) . '" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false" inputmode="text" tabindex="-1" />';
 		$controls .= '</span>';
-		$controls .= '<input type="hidden" class="bascf7-token" name="' . esc_attr( BASCF7_Antispam::TOKEN_FIELD ) . '" value="' . esc_attr( $challenge['token'] ) . '" />';
-		$controls .= '<input type="hidden" class="bascf7-hp-name" name="' . esc_attr( BASCF7_Antispam::HP_NAME_FIELD ) . '" value="' . esc_attr( $challenge['hp_name'] ) . '" />';
-		$controls .= '<input type="hidden" class="bascf7-q" name="' . esc_attr( BASCF7_Antispam::Q_FIELD ) . '" value="' . esc_attr( $challenge['year'] ) . '" />';
-		$controls .= '<input type="hidden" class="bascf7-js" name="' . esc_attr( BASCF7_Antispam::JS_FIELD ) . '" value="1" />';
-		$controls .= '<input type="hidden" class="bascf7-ts" name="' . esc_attr( BASCF7_Antispam::TS_FIELD ) . '" value="' . esc_attr( $challenge['timestamp'] ) . '" />';
-		$controls .= '<input type="hidden" class="bascf7-y" name="' . esc_attr( BASCF7_Antispam::Y_FIELD ) . '" value="' . esc_attr( $challenge['year'] ) . '" />';
-		$controls .= '<input type="hidden" class="bascf7-d" name="' . esc_attr( BASCF7_Antispam::D_FIELD ) . '" value="' . esc_attr( $challenge['year'] ) . '" />';
-		$controls .= '<input type="hidden" class="bascf7-b" name="' . esc_attr( BASCF7_Antispam::B_FIELD ) . '" value="0" />';
-		$controls .= '<input type="hidden" class="bascf7-bm" name="' . esc_attr( BASCF7_Antispam::BM_FIELD ) . '" value="" />';
-		$controls .= '<input type="hidden" class="bascf7-comment-unit-tag" name="' . esc_attr( self::COMMENT_UNIT_TAG_FIELD ) . '" value="' . esc_attr( $unit_tag ) . '" />';
+		foreach ( array_slice( $challenge['items'], 1 ) as $item ) {
+			$controls .= '<input type="hidden" data-bascf7-field="1" name="' . esc_attr( $item[0] ) . '" value="' . esc_attr( $item[1] ) . '" />';
+		}
 		$controls .= '</span>';
+
 		return $controls;
 	}
 	private function allowed_controls_html() {
@@ -79,6 +75,7 @@ class BASCF7_Comments {
 			),
 			'label' => array(),
 			'input' => array(
+				'data-bascf7-field' => true,
 				'type' => true,
 				'class' => true,
 				'name' => true,
@@ -126,14 +123,13 @@ class BASCF7_Comments {
 
 		$this->request_data = array( 'post' => array() );
 
+		$this->request_fields = BASCF7_Core::resolve_fields( $_POST );
 		foreach ( $this->allowed_request_keys() as $bascf7_key ) {
-			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Public comment anti-spam request, fixed allowlist key check only.
-			if ( ! isset( $_POST[ $bascf7_key ] ) ) {
+			$posted_key = isset( $this->request_fields[ $bascf7_key ] ) ? $this->request_fields[ $bascf7_key ] : $bascf7_key;
+			if ( ! isset( $_POST[ $posted_key ] ) ) {
 				continue;
 			}
-
-			// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Public comment anti-spam request, fixed allowlist key sanitized below.
-			$bascf7_value = wp_unslash( $_POST[ $bascf7_key ] );
+			$bascf7_value = wp_unslash( $_POST[ $posted_key ] );
 			$this->request_data['post'][ $bascf7_key ] = is_array( $bascf7_value ) ? '' : sanitize_text_field( $bascf7_value );
 		}
 
@@ -216,13 +212,19 @@ class BASCF7_Comments {
 		$token = $this->sanitize_token( $this->request_post( BASCF7_Antispam::TOKEN_FIELD ) );
 		$token_data = $this->get_token_data( $token );
 		$hp_name = $this->sanitize_hp_name( $this->request_post( BASCF7_Antispam::HP_NAME_FIELD ) );
-		$expected = $this->honeypot_name( $unit_tag, $token );
-		$year = gmdate( 'Y' );
+		$expected = $token_data && isset( $token_data['field_names']['honeypot'] ) ? $token_data['field_names']['honeypot'] : $this->honeypot_name( $unit_tag, $token );
+		$year = $token_data && isset( $token_data['created'] ) && is_numeric( $token_data['created'] )
+			? gmdate( 'Y', (int) $token_data['created'] ) : gmdate( 'Y' );
 		if ( ! $token_data ) { return $this->spam_result( 'Missing or expired anti-spam token.' ); }
+		if ( isset( $token_data['field_names'] ) && $this->request_fields !== $token_data['field_names'] ) { return $this->spam_result( 'Honeypot marker does not match the issued token.' ); }
 		if ( empty( $token_data['unit_tag'] ) || $unit_tag !== preg_replace( '/[^-_:a-zA-Z0-9]/', '', (string) $token_data['unit_tag'] ) ) { $this->consume_token( $token ); return $this->spam_result( 'Form marker does not match the issued token.' ); }
 		$token_age = time() - (int) $token_data['created'];
 		if ( $token_age < 0 || $token_age > $this->max_age() ) { $this->consume_token( $token ); return $this->spam_result( 'Issued token is outside the accepted age window.' ); }
 		if ( '' === $hp_name || $expected !== $hp_name ) { $this->consume_token( $token ); return $this->spam_result( 'Honeypot marker does not match the issued token.' ); }
+		if ( ! isset( $_POST[ $expected ] ) || ! is_string( $_POST[ $expected ] ) ) {
+			$this->consume_token( $token );
+			return $this->spam_result( __( 'Dynamic honeypot field is missing.', 'berestov-anti-spam-for-contact-form-7' ) );
+		}
 		if ( '' !== trim( (string) $this->request_post( $expected ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'Dynamic honeypot field is filled.' ); }
 		if ( '1' !== trim( (string) $this->request_post( BASCF7_Antispam::JS_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'JavaScript marker was not set.' ); }
 		if ( $year !== trim( (string) $this->request_post( BASCF7_Antispam::Q_FIELD ) ) || $year !== trim( (string) $this->request_post( BASCF7_Antispam::Y_FIELD ) ) || $year !== trim( (string) $this->request_post( BASCF7_Antispam::D_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'JavaScript time markers do not match the current year.' ); }

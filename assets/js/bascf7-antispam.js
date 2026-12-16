@@ -9,6 +9,7 @@
 	var queue = [];
 	var loading = false;
 	var refreshLocks = {};
+	var refreshWaiters = {};
 	var lastRefreshAt = {};
 	var refreshCooldownMs = 1200;
 
@@ -31,6 +32,110 @@
 			return null;
 		}
 		return form.querySelector('.bascf7-controls[data-bascf7-controls="1"]');
+	}
+
+	var fieldSelectors = [
+		'.bascf7-hp', '.bascf7-token', '.bascf7-hp-name', '.bascf7-q',
+		'.bascf7-js', '.bascf7-ts', '.bascf7-y', '.bascf7-d',
+		'.bascf7-b', '.bascf7-bm', '.bascf7-comment-unit-tag'
+	];
+
+	function controlFields(controls) {
+		var fields;
+		var legacy = [];
+		var i;
+		if (!controls) {
+			return [];
+		}
+		fields = controls.querySelectorAll('input[data-bascf7-field="1"]');
+		if (controls.__bascf7Fields && controls.__bascf7Fields.length === fields.length) {
+			for (i = 0; i < fields.length; i++) {
+				if (!controls.contains(controls.__bascf7Fields[i])) {
+					break;
+				}
+			}
+			if (i === fields.length) {
+				return controls.__bascf7Fields;
+			}
+		}
+		if (fields.length >= 10) {
+			controls.__bascf7Fields = Array.prototype.slice.call(fields);
+			return controls.__bascf7Fields;
+		}
+		for (i = 0; i < fieldSelectors.length; i++) {
+			var field = controls.querySelector(fieldSelectors[i]);
+			if (field) {
+				legacy.push(field);
+			}
+		}
+		controls.__bascf7Fields = legacy;
+		return legacy;
+	}
+
+	function findControlField(controls, selector) {
+		var index = fieldSelectors.indexOf(selector);
+		var fields;
+		if (index < 0 || !controls) {
+			return null;
+		}
+		fields = controlFields(controls);
+		return fields.length > index ? fields[index] : null;
+	}
+
+	function removeExternalFields(form, controls, names) {
+		var inputs = form.querySelectorAll('input[name]');
+		var i;
+		var name;
+		for (i = 0; i < inputs.length; i++) {
+			if (controls.contains(inputs[i])) {
+				continue;
+			}
+			name = inputs[i].name;
+			if (names.indexOf(name) !== -1 && inputs[i].parentNode) {
+				inputs[i].parentNode.removeChild(inputs[i]);
+			}
+		}
+	}
+
+	function arrangeFields(controls, fields, order) {
+		var nodes = [];
+		var sequence = [];
+		var used = {};
+		var node;
+		var index;
+		var i;
+		if (!Array.isArray(order)) {
+			return;
+		}
+		for (i = 0; i < fields.length; i++) {
+			node = fields[i];
+			while (node && node.parentNode !== controls) {
+				node = node.parentNode;
+			}
+			if (!node || nodes.indexOf(node) !== -1) {
+				return;
+			}
+			nodes.push(node);
+		}
+		for (i = 0; i < order.length; i++) {
+			index = order[i];
+			if (typeof index !== 'number' || index % 1 !== 0 || index < 0 || index >= 11) {
+				return;
+			}
+			if (index < fields.length) {
+				if (used[index]) {
+					return;
+				}
+				used[index] = true;
+				sequence.push(nodes[index]);
+			}
+		}
+		if (sequence.length !== fields.length) {
+			return;
+		}
+		for (i = 0; i < sequence.length; i++) {
+			controls.appendChild(sequence[i]);
+		}
 	}
 
 	function getUnitTag(form) {
@@ -76,7 +181,7 @@
 	}
 
 	function setValue(root, selector, value) {
-		var field = root.querySelector(selector);
+		var field = findControlField(root, selector);
 		if (field) {
 			field.value = value;
 		}
@@ -84,31 +189,80 @@
 
 	function getFieldValue(form, selector) {
 		var controls = getControls(form);
-		var field = controls ? controls.querySelector(selector) : null;
+		var field = findControlField(controls, selector);
 		return field ? String(field.value || '') : '';
 	}
 
 	function applyChallenge(form, data) {
 		var controls = getControls(form);
-		var year;
-		var hp;
-		if (!controls || !data) {
-			return;
+		var fields;
+		var names = [];
+		var previous = [];
+		var stale;
+		var behavior;
+		var mode;
+		var i;
+		var parent;
+		if (!controls || !data || !data.items || data.items.length < 10) {
+			return false;
 		}
-		year = String(data.year || '');
-		hp = controls.querySelector('.bascf7-hp');
-		if (hp) {
-			hp.name = data.hp_name || '';
-			hp.value = '';
+		fields = controlFields(controls);
+		if (fields.length < 10 || data.items.length < fields.length) {
+			return false;
 		}
-		setValue(controls, '.bascf7-token', data.token || '');
-		setValue(controls, '.bascf7-hp-name', data.hp_name || '');
-		setValue(controls, '.bascf7-q', year);
-		setValue(controls, '.bascf7-js', '1');
-		setValue(controls, '.bascf7-ts', String(data.timestamp || ''));
-		setValue(controls, '.bascf7-y', year);
-		setValue(controls, '.bascf7-d', year);
+		behavior = getFieldValue(form, '.bascf7-b');
+		mode = getFieldValue(form, '.bascf7-bm');
+		for (i = 0; i < fields.length; i++) {
+			if (!data.items[i] || typeof data.items[i][0] !== 'string' || typeof data.items[i][1] !== 'string' ||
+				!/^f[a-f0-9]{20}$/.test(data.items[i][0])) {
+				return false;
+			}
+		}
+		for (i = 0; i < fields.length; i++) {
+			previous.push(fields[i].name);
+			names.push(data.items[i][0]);
+		}
+		stale = controls.__bascf7StaleNames || [];
+		for (i = 0; i < previous.length; i++) {
+			if (stale.indexOf(previous[i]) === -1) {
+				stale.push(previous[i]);
+			}
+		}
+		controls.__bascf7StaleNames = stale.filter(function (name) {
+			return names.indexOf(name) === -1;
+		});
+		for (i = 0; i < fields.length; i++) {
+			fields[i].name = data.items[i][0];
+			fields[i].value = data.items[i][1];
+			fields[i].className = hasClass(form, 'wpcf7-form') ? (i === 0 ? 'wpcf7-form-control' : 'wpcf7-form-control wpcf7-hidden') : '';
+			fields[i].setAttribute('data-bascf7-field', '1');
+		}
+		if (behavior === '1' && mode) {
+			fields[8].value = behavior;
+			fields[9].value = mode;
+		}
+		parent = fields[0].parentNode;
+		if (parent && parent.tagName && parent.tagName.toLowerCase() === 'label' && parent.parentNode) {
+			parent.parentNode.insertBefore(fields[0], parent);
+			parent.parentNode.removeChild(parent);
+		}
+		parent = fields[0].parentNode;
+		if (parent && hasClass(parent, 'bascf7-hp-wrap')) {
+			parent.className = '';
+		}
+		removeExternalFields(form, controls, controls.__bascf7StaleNames.concat(names));
+		arrangeFields(controls, fields, data.order);
 		markReady(form);
+		return true;
+	}
+
+	function restoreReadyIfFresh(form) {
+		var token = getFieldValue(form, '.bascf7-token');
+		var timestamp = parseInt(getFieldValue(form, '.bascf7-ts'), 10);
+		var age = Math.floor(new Date().getTime() / 1000) - timestamp;
+		if (token && timestamp > 0 && age >= 0 && age < (parseInt(BASCF7.maxAge, 10) || 43200)) {
+			markReady(form);
+		}
 	}
 
 	function requestChallenges(targetForms, callback) {
@@ -133,9 +287,12 @@
 			return;
 		}
 
-		function handleComplete(success, responseText) {
+		function handleComplete(success, responseText, usePublic) {
 			var response;
 			var payload;
+			var applied = false;
+			var allApplied = true;
+			var j;
 			if (success) {
 				try {
 					response = JSON.parse(responseText);
@@ -143,12 +300,31 @@
 					response = null;
 				}
 				if (response && response.success && response.data) {
-					for (i = 0; i < targetForms.length; i++) {
-						payload = response.data[getUnitTag(targetForms[i])];
-						if (payload) {
-							applyChallenge(targetForms[i], payload);
+					collectForms(document);
+					for (j = 0; j < targetForms.length; j++) {
+						payload = response.data[getUnitTag(targetForms[j])];
+						if (!payload || !payload.items || payload.items.length < 10) {
+							allApplied = false;
 						}
 					}
+					if (allApplied) {
+						for (j = 0; j < forms.length; j++) {
+							payload = response.data[getUnitTag(forms[j])];
+							if (payload && !applyChallenge(forms[j], payload)) {
+								allApplied = false;
+							}
+						}
+					}
+					applied = allApplied;
+				}
+			}
+			if (!applied && !usePublic && BASCF7.frontAction) {
+				send(true);
+				return;
+			}
+			if (!applied) {
+				for (j = 0; j < targetForms.length; j++) {
+					restoreReadyIfFresh(targetForms[j]);
 				}
 			}
 			if (callback) {
@@ -162,7 +338,7 @@
 			var j;
 			var url = usePublic ? String(BASCF7.publicUrl || window.location.href || '') : requestUrl;
 			if (!url) {
-				handleComplete(false, '');
+				handleComplete(false, '', usePublic);
 				return;
 			}
 			xhr.open('POST', url, true);
@@ -172,14 +348,14 @@
 					return;
 				}
 				if (xhr.status >= 200 && xhr.status < 300) {
-					handleComplete(true, xhr.responseText || '');
+					handleComplete(true, xhr.responseText || '', usePublic);
 					return;
 				}
 				if (!usePublic && BASCF7.frontAction) {
 					send(true);
 					return;
 				}
-				handleComplete(false, '');
+				handleComplete(false, '', usePublic);
 			};
 			if (usePublic) {
 				bodyParts.push('bascf7_action=' + encodeURIComponent(BASCF7.frontAction || ''));
@@ -213,9 +389,15 @@
 				continue;
 			}
 			if (refreshLocks[unitTag]) {
+				if (callback) {
+					if (!refreshWaiters[unitTag]) {
+						refreshWaiters[unitTag] = [];
+					}
+					refreshWaiters[unitTag].push(callback);
+				}
 				continue;
 			}
-			if (lastRefreshAt[unitTag] && (now - lastRefreshAt[unitTag]) < refreshCooldownMs) {
+			if (isReady(targetForms[i]) && lastRefreshAt[unitTag] && (now - lastRefreshAt[unitTag]) < refreshCooldownMs) {
 				continue;
 			}
 			refreshLocks[unitTag] = true;
@@ -249,6 +431,13 @@
 				if (unitTag) {
 					refreshLocks[unitTag] = false;
 					lastRefreshAt[unitTag] = new Date().getTime();
+					if (refreshWaiters[unitTag]) {
+						var waiters = refreshWaiters[unitTag];
+						refreshWaiters[unitTag] = [];
+						for (var j = 0; j < waiters.length; j++) {
+							waiters[j]();
+						}
+					}
 				}
 			}
 			if (item.callback) {
@@ -263,8 +452,11 @@
 		refreshForms(forms);
 	}
 
-	function refreshOne(form) {
+	function refreshOne(form, force) {
 		if (form) {
+			if (force) {
+				lastRefreshAt[getUnitTag(form)] = 0;
+			}
 			refreshForms([form]);
 		}
 	}
@@ -358,13 +550,12 @@
 		if (!getFieldValue(form, '.bascf7-b')) {
 			setValue(controls, '.bascf7-b', '0');
 		}
-		hp = controls.querySelector('.bascf7-hp');
+		hp = findControlField(controls, '.bascf7-hp');
 		hpName = getFieldValue(form, '.bascf7-hp-name');
 		if (hp) {
 			hp.name = hpName || hp.name || '';
 			hp.disabled = false;
 		}
-		controls.setAttribute('data-bascf7-ready', '1');
 	}
 
 	function appendField(formData, name, value) {
@@ -391,10 +582,15 @@
 	function injectChallengeIntoFormData(formData, form) {
 		var targetForm = form || null;
 		var unitTag;
-		var hpName;
-		var hp;
+		var controls;
+		var fields;
+		var stale;
+		var i;
 		if (!formData || typeof formData.append !== 'function') {
 			return formData;
+		}
+		if (!targetForm && formData.__bascf7Form) {
+			targetForm = formData.__bascf7Form;
 		}
 		if (!targetForm && typeof formData.get === 'function') {
 			unitTag = formData.get('_wpcf7_unit_tag') || '';
@@ -407,19 +603,16 @@
 			return formData;
 		}
 		ensureFormState(targetForm);
-		hpName = getFieldValue(targetForm, '.bascf7-hp-name');
-		appendField(formData, '_bascf7_t', getFieldValue(targetForm, '.bascf7-token'));
-		appendField(formData, '_bascf7_hp_name', hpName);
-		appendField(formData, '_bascf7_q', getFieldValue(targetForm, '.bascf7-q'));
-		appendField(formData, '_bascf7_js', getFieldValue(targetForm, '.bascf7-js') || '1');
-		appendField(formData, '_bascf7_ts', getFieldValue(targetForm, '.bascf7-ts'));
-		appendField(formData, '_bascf7_y', getFieldValue(targetForm, '.bascf7-y'));
-		appendField(formData, '_bascf7_d', getFieldValue(targetForm, '.bascf7-d'));
-		hp = getControls(targetForm) ? getControls(targetForm).querySelector('.bascf7-hp') : null;
-		appendField(formData, '_bascf7_b', getFieldValue(targetForm, '.bascf7-b'));
-		appendField(formData, '_bascf7_bm', getFieldValue(targetForm, '.bascf7-bm'));
-		if (hpName) {
-			appendField(formData, hpName, hp ? String(hp.value || '') : '');
+		controls = getControls(targetForm);
+		fields = controlFields(controls);
+		stale = controls.__bascf7StaleNames || [];
+		if (typeof formData.delete === 'function') {
+			for (i = 0; i < stale.length; i++) {
+				formData.delete(stale[i]);
+			}
+		}
+		for (i = 0; i < fields.length; i++) {
+			appendField(formData, fields[i].name, String(fields[i].value || ''));
 		}
 		return formData;
 	}
@@ -437,6 +630,7 @@
 		window.FormData = function (form) {
 			var instance = arguments.length ? new NativeFormData(form) : new NativeFormData();
 			if (form && form.tagName && String(form.tagName).toLowerCase() === 'form' && getControls(form)) {
+				instance.__bascf7Form = form;
 				injectChallengeIntoFormData(instance, form);
 			}
 			return instance;
@@ -578,7 +772,7 @@
 		var i;
 		for (i = 0; i < events.length; i++) {
 			document.addEventListener(events[i], function (event) {
-				refreshOne(event.target);
+				refreshOne(event.target, true);
 			}, false);
 		}
 	}
