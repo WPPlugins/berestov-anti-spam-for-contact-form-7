@@ -43,7 +43,7 @@ class BASCF7_Antispam {
 	public function register_assets() {
 		wp_register_script(
 			'bascf7-antispam',
-			BASCF7_URL . 'assets/js/bascf7-antispam-1.0.42.js',
+			BASCF7_URL . 'assets/js/bascf7-antispam.js',
 			array(),
 			BASCF7_VERSION,
 			true

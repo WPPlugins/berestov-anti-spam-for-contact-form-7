@@ -4,7 +4,7 @@ Tags: contact form 7, anti-spam, spam protection, forms, cf7
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.0
-Stable tag: 1.0.42
+Stable tag: 1.0.43
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Donate link: https://www.myetherwallet.com/#send/0x37385DA1388F2921583d4750FB44Def7D76cAb23
@@ -47,6 +47,9 @@ No. It integrates through hooks and front-end injection only.
 Yes. The script requests a fresh anti-spam challenge for rendered forms, so cached HTML is less likely to cause stale hidden values.
 
 == Changelog ==
+
+= 1.0.43 =
+* Consolidated the frontend script into a single versioned asset.
 
 = 1.0.42 =
 * Kept randomized anti-spam fields out of CF7 posted data.
@@ -144,6 +147,9 @@ Yes. The script requests a fresh anti-spam challenge for rendered forms, so cach
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.43 =
+Uses a single versioned frontend script.
 
 = 1.0.42 =
 Keeps internal challenge fields separate from submitted form data.

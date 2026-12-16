@@ -214,7 +214,7 @@
 		mode = getFieldValue(form, '.bascf7-bm');
 		for (i = 0; i < fields.length; i++) {
 			if (!data.items[i] || typeof data.items[i][0] !== 'string' || typeof data.items[i][1] !== 'string' ||
-				!/^f[a-f0-9]{20}$/.test(data.items[i][0])) {
+				!/^_?f[a-f0-9]{20}$/.test(data.items[i][0])) {
 				return false;
 			}
 		}
@@ -362,6 +362,7 @@
 			} else {
 				bodyParts.push('action=' + encodeURIComponent(BASCF7.action || ''));
 			}
+			bodyParts.push('bascf7_protocol=2');
 			for (j = 0; j < unitTags.length; j++) {
 				bodyParts.push('unit_tags[]=' + encodeURIComponent(unitTags[j]));
 			}
