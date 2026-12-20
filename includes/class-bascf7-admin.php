@@ -63,7 +63,7 @@ class BASCF7_Admin {
 	}
 
 	public function is_debug_enabled() {
-		return '1' === (string) get_option( self::OPTION_DEBUG, '0' );
+		return BASCF7_Core::is_debug_enabled();
 	}
 
 	public function is_comments_enabled() {
@@ -71,7 +71,7 @@ class BASCF7_Admin {
 	}
 
 	public function handle_save() {
-		if ( ! is_admin() ) {
+		if ( ! is_admin() || ! isset( $_SERVER['REQUEST_METHOD'] ) || 'POST' !== $_SERVER['REQUEST_METHOD'] ) {
 			return;
 		}
 
@@ -81,31 +81,48 @@ class BASCF7_Admin {
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Nonce is verified immediately below for settings save.
 		if ( isset( $_POST['bascf7_settings_submit'] ) ) {
-			check_admin_referer( 'bascf7_save_settings', 'bascf7_nonce' );
+			$this->verify_admin_nonce( 'bascf7_save_settings', 'bascf7_nonce' );
 
-			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce has already been verified above.
-			$enabled = isset( $_POST['bascf7_enabled'] ) ? '1' : '0';
-			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce has already been verified above.
-			$debug = isset( $_POST['bascf7_debug_logging'] ) ? '1' : '0';
-			$comments_enabled = isset( $_POST['bascf7_comments_enabled'] ) ? '1' : '0';
+			$options = array( self::OPTION_ENABLED, self::OPTION_DEBUG, self::OPTION_COMMENTS_ENABLED );
+			$settings = array();
+			foreach ( $options as $option ) {
+				if ( ! isset( $_POST[ $option ] ) ) {
+					$settings[ $option ] = '0';
+					continue;
+				}
+				if ( ! is_string( $_POST[ $option ] ) || ! in_array( wp_unslash( $_POST[ $option ] ), array( '0', '1' ), true ) ) {
+					wp_die( esc_html__( 'Invalid setting.', 'berestov-anti-spam-for-contact-form-7' ), '', array( 'response' => 400 ) );
+				}
+				$settings[ $option ] = '1' === wp_unslash( $_POST[ $option ] ) ? '1' : '0';
+			}
+			foreach ( $settings as $option => $value ) {
+				update_option( $option, $value );
+			}
 
-			update_option( self::OPTION_ENABLED, $enabled );
-			update_option( self::OPTION_DEBUG, $debug );
-			update_option( self::OPTION_COMMENTS_ENABLED, $comments_enabled );
+			foreach ( $settings as $option => $value ) {
+				if ( $value !== (string) get_option( $option ) ) {
+					wp_die( esc_html__( 'Could not save all settings. Please try again.', 'berestov-anti-spam-for-contact-form-7' ), '', array( 'response' => 503 ) );
+				}
+			}
 
-			$this->redirect_with_notice( 'bascf7-updated', '1' );
+			$log_status = BASCF7_Core::migrate_debug_log();
+			$this->redirect_with_notice( 'bascf7-updated', '1', $log_status );
 		}
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Nonce is verified immediately below for stats reset.
 		if ( isset( $_POST['bascf7_reset_stats_submit'] ) ) {
-			check_admin_referer( 'bascf7_reset_stats', 'bascf7_reset_nonce' );
-			BASCF7_Stats::reset( 'cf7' );
+			$this->verify_admin_nonce( 'bascf7_reset_stats', 'bascf7_reset_nonce' );
+			if ( ! BASCF7_Stats::reset( 'cf7' ) ) {
+				wp_die( esc_html__( 'Could not reset statistics. Please try again.', 'berestov-anti-spam-for-contact-form-7' ), '', array( 'response' => 503 ) );
+			}
 			$this->redirect_with_notice( 'bascf7-stats-reset', '1' );
 		}
 
 		if ( isset( $_POST['bascf7_reset_comment_stats_submit'] ) ) {
-			check_admin_referer( 'bascf7_reset_comment_stats', 'bascf7_reset_comment_nonce' );
-			BASCF7_Stats::reset( 'comments' );
+			$this->verify_admin_nonce( 'bascf7_reset_comment_stats', 'bascf7_reset_comment_nonce' );
+			if ( ! BASCF7_Stats::reset( 'comments' ) ) {
+				wp_die( esc_html__( 'Could not reset statistics. Please try again.', 'berestov-anti-spam-for-contact-form-7' ), '', array( 'response' => 503 ) );
+			}
 			$this->redirect_with_notice( 'bascf7-comment-stats-reset', '1' );
 		}
 
@@ -113,14 +130,23 @@ class BASCF7_Admin {
 	}
 
 
-	private function redirect_with_notice( $key, $value ) {
-		$redirect = add_query_arg(
-			array(
-				'page' => self::PAGE_SLUG,
-				$key   => $value,
-			),
-			admin_url( 'options-general.php' )
+	private function verify_admin_nonce( $action, $key ) {
+		if ( ! isset( $_POST[ $key ], $_REQUEST[ $key ] ) || ! is_string( $_POST[ $key ] ) ||
+			! is_string( $_REQUEST[ $key ] ) || $_POST[ $key ] !== $_REQUEST[ $key ] ) {
+			wp_nonce_ays( $action );
+		}
+		check_admin_referer( $action, $key );
+	}
+
+	private function redirect_with_notice( $key, $value, $log_status = '' ) {
+		$args = array(
+			'page' => self::PAGE_SLUG,
+			$key   => $value,
 		);
+		if ( in_array( $log_status, array( 'migrated', 'recovered', 'failed' ), true ) ) {
+			$args['bascf7-log-status'] = $log_status;
+		}
+		$redirect = add_query_arg( $args, admin_url( 'options-general.php' ) );
 
 		wp_safe_redirect( $redirect );
 		exit;
@@ -150,6 +176,14 @@ class BASCF7_Admin {
 			<?php // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only success flag. ?>
 			<?php if ( isset( $_GET['bascf7-updated'] ) ) : ?>
 				<div class="notice notice-success is-dismissible"><p><?php echo esc_html__( 'Settings saved.', 'berestov-anti-spam-for-contact-form-7' ); ?></p></div>
+				<?php $log_status = isset( $_GET['bascf7-log-status'] ) && is_string( $_GET['bascf7-log-status'] ) ? sanitize_key( wp_unslash( $_GET['bascf7-log-status'] ) ) : ''; ?>
+				<?php if ( 'migrated' === $log_status ) : ?>
+					<div class="notice notice-success is-dismissible"><p><?php echo esc_html__( 'Legacy diagnostic log migrated.', 'berestov-anti-spam-for-contact-form-7' ); ?></p></div>
+				<?php elseif ( 'recovered' === $log_status ) : ?>
+					<div class="notice notice-success is-dismissible"><p><?php echo esc_html__( 'Diagnostic log recovered.', 'berestov-anti-spam-for-contact-form-7' ); ?></p></div>
+				<?php elseif ( 'failed' === $log_status ) : ?>
+					<div class="notice notice-warning is-dismissible"><p><?php echo esc_html__( 'Could not check or update the diagnostic log. Verify filesystem access and save settings again.', 'berestov-anti-spam-for-contact-form-7' ); ?></p></div>
+				<?php endif; ?>
 			<?php endif; ?>
 			<?php // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only success flag. ?>
 			<?php if ( isset( $_GET['bascf7-stats-reset'] ) ) : ?>
@@ -191,7 +225,7 @@ class BASCF7_Admin {
 									<input type="checkbox" name="bascf7_debug_logging" value="1" <?php checked( $debug_enabled, true ); ?> />
 									<?php echo esc_html__( 'Enable detailed debug logging for anti-spam checks', 'berestov-anti-spam-for-contact-form-7' ); ?>
 								</label>
-								<p class="description"><?php echo esc_html__( 'Writes diagnostic entries to the plugin log file at /wp-content/plugins/berestov-anti-spam-for-contact-form-7/logs/bascf7-debug.log when the plugin directory is writable. Entries include troubleshooting details for protected requests.', 'berestov-anti-spam-for-contact-form-7' ); ?></p>
+								<p class="description"><?php echo esc_html__( 'Writes diagnostic entries to the plugin log file at /wp-content/plugins/berestov-anti-spam-for-contact-form-7/logs/bascf7-debug.php when the plugin directory is writable. Entries include troubleshooting details for protected requests.', 'berestov-anti-spam-for-contact-form-7' ); ?></p>
 							</td>
 						</tr>
 					</tbody>

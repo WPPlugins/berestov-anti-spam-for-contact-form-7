@@ -65,6 +65,9 @@ class BASCF7_Antispam {
 		$this->enqueue_script();
 		$challenge = $this->issue_challenge( $unit_tag );
 
+		if ( ! $challenge ) {
+			return $hidden_fields;
+		}
 		$items = $challenge['items'];
 		foreach ( array_slice( $items, 1, 9 ) as $item ) {
 			$hidden_fields[ $item[0] ] = $item[1];
@@ -95,11 +98,12 @@ class BASCF7_Antispam {
 		$this->enqueue_script();
 		$challenge = $this->issue_challenge( $unit_tag );
 
-		$controls  = '<span class="bascf7-controls" data-bascf7-controls="1" data-bascf7-unit-tag="' . esc_attr( $unit_tag ) . '" data-bascf7-ready="1">';
+		$items = $challenge ? $challenge['items'] : BASCF7_Core::placeholder_items();
+		$controls  = '<span class="bascf7-controls" data-bascf7-controls="1" data-bascf7-unit-tag="' . esc_attr( $unit_tag ) . '" data-bascf7-ready="' . ( $challenge ? '1' : '0' ) . '">';
 		$controls .= '<span style="display:none !important; visibility:hidden !important; margin:0 !important; padding:0 !important; position:absolute !important; left:-9999px !important;" aria-hidden="true">';
-		$controls .= '<input type="text" class="wpcf7-form-control" data-bascf7-field="1" name="' . esc_attr( $challenge['items'][0][0] ) . '" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false" inputmode="text" tabindex="-1" />';
+		$controls .= '<input type="text" class="wpcf7-form-control" data-bascf7-field="1" name="' . esc_attr( $items[0][0] ) . '" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false" inputmode="text" tabindex="-1" />';
 		$controls .= '</span>';
-		foreach ( array_slice( $challenge['items'], 1, 9 ) as $item ) {
+		foreach ( array_slice( $items, 1, 9 ) as $item ) {
 			$controls .= '<input type="hidden" class="wpcf7-form-control wpcf7-hidden" data-bascf7-field="1" name="' . esc_attr( $item[0] ) . '" value="' . esc_attr( $item[1] ) . '" />';
 		}
 		$controls .= '</span>';
@@ -123,78 +127,113 @@ class BASCF7_Antispam {
 				'publicUrl' => home_url( '/' ),
 				'action' => self::AJAX_ACTION,
 				'frontAction' => self::FRONT_ACTION,
-					'maxAge' => BASCF7_Core::max_age(),
+				'nonce' => wp_create_nonce( self::AJAX_ACTION ),
+				'refreshError' => __( 'Could not refresh form protection. Please try again.', 'berestov-anti-spam-for-contact-form-7' ),
+				'changedError' => __( 'The form has changed. Please submit it again.', 'berestov-anti-spam-for-contact-form-7' ),
+				'maxAge' => BASCF7_Core::max_age(),
+				'minAge' => BASCF7_Core::min_submit_age(),
 				'refreshEvents' => array(
 					'wpcf7invalid',
 					'wpcf7spam',
 					'wpcf7mailsent',
 					'wpcf7mailfailed',
+					'wpcf7aborted',
 				),
 			)
 		);
 	}
 
 	public function ajax_challenge() {
-		if ( ! $this->is_any_front_enabled() ) {
-			$this->log_debug( 'ajax_challenge_disabled', array() );
-			wp_send_json_error( array( 'code' => 'disabled' ), 403 );
-		}
-
-		$unit_tags = $this->get_requested_unit_tags();
-		$payload = array();
-
-		foreach ( $unit_tags as $unit_tag ) {
-			$payload[ $unit_tag ] = BASCF7_Core::public_challenge( $this->issue_challenge( $unit_tag, $this->is_legacy_challenge_client() ) );
-		}
-
-		$this->log_debug(
-			'ajax_challenge_success',
-			array(
-				'unit_tags' => $unit_tags,
-				'count'     => count( $payload ),
-			)
-		);
-
-		wp_send_json_success( $payload );
+		$this->send_challenges( false );
 	}
 
 	public function maybe_handle_front_challenge() {
-		if ( ! $this->is_any_front_enabled() ) {
+		if ( wp_doing_ajax() || ! $this->is_any_front_enabled() || self::FRONT_ACTION !== $this->request_post( 'bascf7_action' ) ) {
 			return;
 		}
+		$this->send_challenges( true );
+	}
 
-		$action = $this->request_post( 'bascf7_action' );
-		if ( '' === $action ) {
-			$action = $this->request_get( 'bascf7_action' );
+	private function send_challenges( $front ) {
+		nocache_headers();
+		if ( ! headers_sent() ) {
+			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private' );
 		}
-
-		if ( self::FRONT_ACTION !== $action ) {
-			return;
+		if ( 'POST' !== $this->server_value( 'REQUEST_METHOD' ) || ! $this->is_any_front_enabled()
+			|| ( is_user_logged_in() && ! current_user_can( 'exist' ) ) ) {
+			wp_send_json_error( array( 'code' => 'invalid_request' ), 403 );
 		}
 
 		$unit_tags = $this->get_requested_unit_tags();
+		$protocol = $this->request_post( 'bascf7_protocol' );
+		$check = $this->request_post( 'bascf7_check' );
+		if ( ! $unit_tags || ! in_array( $protocol, array( '', '1', '2', '3', '4' ), true )
+			|| ( '' !== $check && ( '1' !== $check || '4' !== $protocol || 1 !== count( $unit_tags ) ) ) ) {
+			wp_send_json_error( array( 'code' => 'invalid_request' ), 400 );
+		}
+
+		$nonce = $this->request_post( 'bascf7_nonce' );
+		$legacy = $front && ! array_key_exists( 'bascf7_nonce', $this->request_data['post'] );
+		if ( $legacy ) {
+			$nonce = $this->request_get( 'bascf7_nonce' );
+		}
+		if ( ! wp_verify_nonce( $nonce, self::AJAX_ACTION ) ) {
+			$origin = get_http_origin();
+			if ( ( $origin && 0 !== strpos( home_url( '/' ), $origin . '/' ) && ! is_allowed_http_origin( $origin ) )
+				|| 'cross-site' === $this->server_value( 'HTTP_SEC_FETCH_SITE' ) ) {
+				wp_send_json_error( array( 'code' => 'invalid_request' ), 403 );
+			}
+			$fresh = wp_create_nonce( self::AJAX_ACTION );
+			if ( $legacy && '' === $nonce && ( $origin || 'same-origin' === $this->server_value( 'HTTP_SEC_FETCH_SITE' ) ) ) {
+				$url = add_query_arg( 'bascf7_nonce', $fresh, home_url( '/' ) );
+				if ( wp_safe_redirect( $url, 307 ) ) {
+					exit;
+				}
+			}
+			wp_send_json_error( array( 'code' => 'invalid_nonce', 'nonce' => $fresh ), 403 );
+		}
+
+		if ( '1' === $check ) {
+			$data = $this->get_token_data( $this->request_post( self::TOKEN_FIELD ) );
+			$age = BASCF7_Core::token_age( $data );
+			if ( isset( $data['unit_tag'], $data['field_names'], $data['protocol'] )
+				&& 4 === $data['protocol'] && $unit_tags[0] === $data['unit_tag'] && $this->request_fields === $data['field_names']
+				&& $age >= 0 && $age < $this->max_age() - 2 && $this->current_controls_match( $data ) ) {
+				wp_send_json_success( array( 'current' => true ) );
+			}
+		}
+
 		$payload = array();
-
 		foreach ( $unit_tags as $unit_tag ) {
-			$payload[ $unit_tag ] = BASCF7_Core::public_challenge( $this->issue_challenge( $unit_tag, $this->is_legacy_challenge_client() ) );
+			$challenge = $this->issue_challenge( $unit_tag, $this->is_legacy_challenge_client(), $this->challenge_protocol() );
+			if ( ! $challenge ) {
+				$this->log_debug( 'challenge_storage_failed', array( 'unit_tag' => $unit_tag ) );
+				wp_send_json_error( array( 'code' => 'storage_error' ), 503 );
+			}
+			$payload[ $unit_tag ] = BASCF7_Core::public_challenge( $challenge );
 		}
 
-		$this->log_debug(
-			'front_challenge_success',
-			array(
-				'unit_tags' => $unit_tags,
-				'count'     => count( $payload ),
-			)
-		);
+		$this->log_debug( $front ? 'front_challenge_success' : 'ajax_challenge_success', array( 'count' => count( $payload ) ) );
+		wp_send_json_success( $payload );
+	}
 
-		if ( ! headers_sent() ) {
-			header( 'Content-Type: application/json; charset=' . get_option( 'blog_charset' ) );
-			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+	private function current_controls_match( $data ) {
+		if ( ! isset( $data['field_names']['honeypot'], $data['created'], $data['control_values'] )
+			|| ! is_string( $data['field_names']['honeypot'] ) || ! is_array( $data['control_values'] )
+			|| $data['field_names']['honeypot'] !== $this->request_post( self::HP_NAME_FIELD )
+			|| (string) $data['created'] !== $this->request_post( self::TS_FIELD ) ) {
+			return false;
 		}
 
-		// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON response.
-		echo wp_json_encode( array( 'success' => true, 'data' => $payload ) );
-		exit;
+		foreach ( array( self::Q_FIELD, self::JS_FIELD, self::Y_FIELD, self::D_FIELD ) as $key ) {
+			if ( ! isset( $data['control_values'][ $key ] ) || ! is_string( $data['control_values'][ $key ] )
+				|| ! hash_equals( $data['control_values'][ $key ], $this->request_post( $key ) ) ) {
+				return false;
+			}
+		}
+
+		return ! preg_match( '/^comment-form-[1-9][0-9]*$/D', $data['unit_tag'] )
+			|| $data['unit_tag'] === $this->request_post( BASCF7_Comments::COMMENT_UNIT_TAG_FIELD );
 	}
 
 	public function filter_spam( $spam, $submission ) {
@@ -214,7 +253,7 @@ class BASCF7_Antispam {
 			)
 		);
 
-		if ( empty( $result['spam'] ) && ! $this->has_form_id( $contact_form ) ) {
+		if ( empty( $result['spam'] ) ) {
 			if ( ! $this->pending_pass_stats ) {
 				$this->pending_pass_stats = true;
 				add_action( 'shutdown', array( $this, 'finalize_pending_stats' ), 999 );
@@ -284,10 +323,18 @@ class BASCF7_Antispam {
 			$this->legacy_spam = $this->spam_result( __( 'Form marker does not match the submitted form.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
+		if ( empty( $this->legacy_spam['spam'] ) ) {
+			$claimed = BASCF7_Core::claim_token( $this->posted_value( self::TOKEN_FIELD ) );
+			if ( false === $claimed ) {
+				$this->legacy_spam = $this->spam_result( __( 'Anti-spam token has already been used.', 'berestov-anti-spam-for-contact-form-7' ) );
+			} elseif ( null === $claimed ) {
+				$this->legacy_spam = $this->spam_result( __( 'Could not verify the anti-spam token. Please try again.', 'berestov-anti-spam-for-contact-form-7' ) );
+			}
+		}
+
 		$this->maybe_record_stats( ! empty( $this->legacy_spam['spam'] ) );
 
 		if ( empty( $this->legacy_spam['spam'] ) ) {
-			$this->consume_current_request_token();
 			$this->log_debug(
 				'before_send_mail_pass',
 				array(
@@ -298,6 +345,12 @@ class BASCF7_Antispam {
 		}
 
 		$abort = true;
+		if ( func_num_args() < 2 && $this->is_legacy_submit_request() ) {
+			if ( $this->is_legacy_ajax_submit() ) {
+				$this->send_legacy_ajax_spam_response( $this->legacy_spam );
+			}
+			wp_die( esc_html( $this->legacy_spam_message( $this->legacy_spam ) ), '', array( 'response' => 403 ) );
+		}
 		$this->log_debug(
 			'before_send_mail_abort',
 			array(
@@ -451,10 +504,6 @@ class BASCF7_Antispam {
 		return BASCF7_Core::is_any_front_protection_enabled();
 	}
 
-	private function is_debug_enabled() {
-		return '1' === (string) get_option( BASCF7_Admin::OPTION_DEBUG, '0' );
-	}
-
 	private function is_front_ajax_request() {
 		if ( ! defined( 'DOING_AJAX' ) || ! DOING_AJAX ) {
 			return false;
@@ -463,7 +512,7 @@ class BASCF7_Antispam {
 		$action = '';
 
 		// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Public anti-spam request.
-		if ( isset( $_REQUEST['action'] ) ) {
+		if ( isset( $_REQUEST['action'] ) && is_string( $_REQUEST['action'] ) ) {
 			// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Public anti-spam request.
 			$action = sanitize_key( wp_unslash( $_REQUEST['action'] ) );
 		}
@@ -507,8 +556,7 @@ class BASCF7_Antispam {
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Public anti-spam request, validated dynamic honeypot key check only.
 			if ( isset( $_POST[ $bascf7_hp_name ] ) ) {
 				// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Public anti-spam request, validated dynamic honeypot key sanitized below.
-				$bascf7_value = wp_unslash( $_POST[ $bascf7_hp_name ] );
-				$this->request_data['post'][ $bascf7_hp_name ] = $this->sanitize_allowed_request_value( $bascf7_hp_name, $bascf7_value );
+				$this->request_data['post'][ $bascf7_hp_name ] = is_string( $_POST[ $bascf7_hp_name ] ) && '' === trim( wp_unslash( $_POST[ $bascf7_hp_name ] ), " \t\n\r" ) ? '' : '1';
 			}
 		}
 
@@ -516,71 +564,68 @@ class BASCF7_Antispam {
 	}
 
 	private function allowed_get_request_keys() {
+		return array( 'bascf7_nonce' );
+	}
+
+	private function allowed_post_request_keys() {
 		return array(
 			'unit_tags',
 			'unit_tag',
 			'bascf7_action',
 			'action',
-		);
-	}
-
-	private function allowed_post_request_keys() {
-		return array_merge(
-			$this->allowed_get_request_keys(),
-			array(
-				'_wpcf7',
-				'_wpcf7_version',
-				'_wpcf7_locale',
-				'_wpcf7_unit_tag',
-				'_wpcf7_container_post',
-				'_wpcf7_posted_data_hash',
-				'_wpcf7nonce',
-				'_wp_http_referer',
-				'_wpcf7_is_ajax_call',
-				'bascf7_protocol',
-				self::TOKEN_FIELD,
-				self::HP_NAME_FIELD,
-				self::Q_FIELD,
-				self::JS_FIELD,
-				self::TS_FIELD,
-				self::Y_FIELD,
-				self::D_FIELD,
-				self::B_FIELD,
-				self::BM_FIELD,
-			)
+			'bascf7_check',
+			'_wpcf7',
+			'_wpcf7_version',
+			'_wpcf7_locale',
+			'_wpcf7_unit_tag',
+			'_wpcf7_container_post',
+			'_wpcf7_posted_data_hash',
+			'_wpcf7nonce',
+			'_wp_http_referer',
+			'_wpcf7_is_ajax_call',
+			'bascf7_protocol',
+			'bascf7_nonce',
+			self::TOKEN_FIELD,
+			self::HP_NAME_FIELD,
+			self::Q_FIELD,
+			self::JS_FIELD,
+			self::TS_FIELD,
+			self::Y_FIELD,
+			self::D_FIELD,
+			self::B_FIELD,
+			self::BM_FIELD,
+			BASCF7_Comments::COMMENT_UNIT_TAG_FIELD,
 		);
 	}
 
 	private function sanitize_allowed_request_value( $key, $value ) {
-		if ( 'unit_tags' === (string) $key ) {
-			if ( ! is_array( $value ) ) {
-				return $this->sanitize_request_value( $value );
+		if ( 'unit_tags' === $key ) {
+			if ( ! is_array( $value ) || count( $value ) > 20 ) {
+				return array();
 			}
-
-			$bascf7_items = array();
-			foreach ( $value as $bascf7_item ) {
-				if ( ! is_array( $bascf7_item ) ) {
-					$bascf7_items[] = $this->sanitize_request_value( $bascf7_item );
-				}
-			}
-
-			return $bascf7_items;
-		}
-
-		return is_array( $value ) ? '' : $this->sanitize_request_value( $value );
-	}
-
-	private function sanitize_request_value( $value ) {
-		if ( is_array( $value ) ) {
-			$sanitized = array();
+			$tags = array();
 			foreach ( $value as $item ) {
-				$sanitized[] = $this->sanitize_request_value( $item );
+				$tag = $this->sanitize_allowed_request_value( 'unit_tag', $item );
+				if ( '' === $tag ) {
+					return array();
+				}
+				$tags[] = $tag;
 			}
-
-			return $sanitized;
+			return $tags;
 		}
-
-		return sanitize_text_field( (string) $value );
+		if ( ! is_string( $value ) ) {
+			return in_array( $key, array( 'bascf7_protocol', 'bascf7_check' ), true ) ? 'invalid' : '';
+		}
+		if ( in_array( $key, array( 'unit_tag', '_wpcf7_unit_tag' ), true ) ) {
+			return preg_match( '/^[-_:a-zA-Z0-9]{1,191}$/D', $value ) ? $value : '';
+		}
+		if ( in_array( $key, BASCF7_Core::field_keys(), true ) ) {
+			return BASCF7_Core::validate_control_value( $key, $value );
+		}
+		if ( in_array( $key, array( 'bascf7_protocol', 'bascf7_check', 'bascf7_action', 'bascf7_nonce' ), true ) ) {
+			return preg_match( '/^[a-zA-Z0-9_-]{1,64}$/D', $value ) ? $value : 'invalid';
+		}
+		return sanitize_text_field( $value );
 	}
 
 	private function request_post( $key ) {
@@ -594,33 +639,12 @@ class BASCF7_Antispam {
 	}
 
 	private function get_requested_unit_tags() {
-		$unit_tags = array();
-		$posted_tags = $this->request_post( 'unit_tags' );
-		$queried_tags = $this->request_get( 'unit_tags' );
-		$posted_tag = $this->request_post( 'unit_tag' );
-		$queried_tag = $this->request_get( 'unit_tag' );
-
-		if ( is_array( $posted_tags ) ) {
-			$unit_tags = $posted_tags;
-		} elseif ( is_array( $queried_tags ) ) {
-			$unit_tags = $queried_tags;
-		} elseif ( '' !== $posted_tag ) {
-			$unit_tags = array( $posted_tag );
-		} elseif ( '' !== $queried_tag ) {
-			$unit_tags = array( $queried_tag );
+		$tags = $this->request_post( 'unit_tags' );
+		if ( is_array( $tags ) ) {
+			return array_values( array_unique( $tags ) );
 		}
-
-		$unit_tags = array_slice( $unit_tags, 0, 20 );
-		$result = array();
-
-		foreach ( $unit_tags as $unit_tag ) {
-			$unit_tag = $this->normalize_unit_tag( $unit_tag );
-			if ( '' !== $unit_tag ) {
-				$result[] = $unit_tag;
-			}
-		}
-
-		return array_values( array_unique( $result ) );
+		$tag = $this->request_post( 'unit_tag' );
+		return '' === $tag ? array() : array( $tag );
 	}
 
 	private function detect_unit_tag( $content ) {
@@ -677,19 +701,25 @@ class BASCF7_Antispam {
 		return BASCF7_Core::sanitize_hp_name( $hp_name );
 	}
 
-	private function is_legacy_challenge_client() {
-		return '2' !== $this->request_post( 'bascf7_protocol' );
+	private function challenge_protocol() {
+		$protocol = $this->request_post( 'bascf7_protocol' );
+		return in_array( $protocol, array( '3', '4' ), true ) ? (int) $protocol : 2;
 	}
 
-	private function issue_challenge( $unit_tag, $legacy_names = false ) {
+	private function is_legacy_challenge_client() {
+		$protocol = $this->request_post( 'bascf7_protocol' );
+		return ! in_array( $protocol, array( '2', '3', '4' ), true );
+	}
+
+	private function issue_challenge( $unit_tag, $legacy_names = false, $protocol = 2 ) {
 		$unit_tag = $this->normalize_unit_tag( $unit_tag );
-		$cache_key = $unit_tag . ( $legacy_names ? '|legacy' : '|current' );
+		$cache_key = $unit_tag . ( $legacy_names ? '|legacy' : '|current' ) . '|' . $protocol;
 
 		if ( '' !== $unit_tag && isset( $this->challenge_cache[ $cache_key ] ) && is_array( $this->challenge_cache[ $cache_key ] ) ) {
 			return $this->challenge_cache[ $cache_key ];
 		}
 
-		$challenge = BASCF7_Core::issue_challenge( $unit_tag, $legacy_names );
+		$challenge = BASCF7_Core::issue_challenge( $unit_tag, $legacy_names, $protocol );
 
 		if ( '' !== $unit_tag ) {
 			$this->challenge_cache[ $cache_key ] = $challenge;
@@ -706,25 +736,12 @@ class BASCF7_Antispam {
 		BASCF7_Core::consume_token( $token );
 	}
 
-	private function consume_current_request_token() {
-		$token = $this->sanitize_token( $this->posted_value( self::TOKEN_FIELD ) );
-
-		if ( '' !== $token ) {
-			$this->consume_token( $token );
-		}
-	}
-
 	private function honeypot_name( $unit_tag, $token ) {
 		return BASCF7_Core::honeypot_name( $unit_tag, $token );
 	}
 
 	private function min_submit_age() {
-		$age = (int) apply_filters( 'bascf7_min_submit_age', 1 );
-		if ( $age < 0 ) {
-			$age = 0;
-		}
-
-		return $age;
+		return BASCF7_Core::min_submit_age();
 	}
 
 	private function max_age() {
@@ -796,39 +813,28 @@ class BASCF7_Antispam {
 		$behavior_mode = $this->sanitize_behavior_mode( $this->posted_value( self::BM_FIELD ) );
 		$year = $token_data && isset( $token_data['created'] ) && is_numeric( $token_data['created'] )
 			? gmdate( 'Y', (int) $token_data['created'] ) : gmdate( 'Y' );
-		$context = $this->build_debug_context(
-			array(
-				'unit_tag'         => $unit_tag,
-				'token_present'    => '' !== $token ? '1' : '0',
-				'token_length'     => strlen( $token ),
-				'token_found'      => $token_data ? '1' : '0',
-				'hp_name'          => $hp_name,
-				'expected_hp_name' => $expected_hp_name,
-				'js'               => $js,
-				'q'                => $q,
-				'y'                => $y,
-				'd'                => $d,
-				'behavior'         => $behavior,
-				'behavior_mode'    => $behavior_mode,
-				'ts'               => $ts,
-				'year'             => $year,
-			)
+		$context = array(
+			'token_present' => '' !== $token ? '1' : '0',
+			'token_length'  => strlen( $token ),
+			'token_found'   => $token_data ? '1' : '0',
+			'doing_ajax'    => wp_doing_ajax() ? '1' : '0',
+			'is_admin'      => is_admin() ? '1' : '0',
 		);
 
 		if ( ! $token_data ) {
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'missing_or_expired_token' ) ) );
-			return $this->spam_result( 'Missing or expired anti-spam token.' );
+			return $this->spam_result( __( 'Missing or expired anti-spam token.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( isset( $token_data['field_names'] ) && $this->request_fields !== $token_data['field_names'] ) {
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'challenge_fields_mismatch' ) ) );
-			return $this->spam_result( 'Honeypot marker does not match the issued token.' );
+			return $this->spam_result( __( 'Honeypot marker does not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( empty( $token_data['unit_tag'] ) || $unit_tag !== $this->normalize_unit_tag( $token_data['unit_tag'] ) ) {
 			$this->consume_token( $token );
-			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'token_unit_tag_mismatch', 'token_unit_tag' => isset( $token_data['unit_tag'] ) ? $this->normalize_unit_tag( $token_data['unit_tag'] ) : '' ) ) );
-			return $this->spam_result( 'Form marker does not match the issued token.' );
+			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'token_unit_tag_mismatch' ) ) );
+			return $this->spam_result( __( 'Form marker does not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( $this->form_id_mismatch( $contact_form, $unit_tag ) ) {
@@ -840,22 +846,21 @@ class BASCF7_Antispam {
 		if ( empty( $token_data['created'] ) || ! is_numeric( $token_data['created'] ) ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'token_data_invalid', 'token_created' => isset( $token_data['created'] ) ? $token_data['created'] : '' ) ) );
-			return $this->spam_result( 'Issued token data is invalid.' );
+			return $this->spam_result( __( 'Issued token data is invalid.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
-		$token_age = time() - (int) $token_data['created'];
-		$context['token_created'] = (int) $token_data['created'];
+		$token_age = BASCF7_Core::token_age( $token_data );
 		$context['token_age'] = $token_age;
-		if ( $token_age < 0 || $token_age > $this->max_age() ) {
+		if ( $token_age < $this->min_submit_age() || $token_age > $this->max_age() ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'token_age_out_of_range' ) ) );
-			return $this->spam_result( 'Issued token is outside the accepted age window.' );
+			return $this->spam_result( __( 'Issued token is outside the accepted age window.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( '' === $hp_name || $expected_hp_name !== $hp_name ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'honeypot_name_mismatch' ) ) );
-			return $this->spam_result( 'Honeypot marker does not match the issued token.' );
+			return $this->spam_result( __( 'Honeypot marker does not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( ! isset( $_POST[ $expected_hp_name ] ) || ! is_string( $_POST[ $expected_hp_name ] ) ) {
@@ -869,62 +874,62 @@ class BASCF7_Antispam {
 		if ( '' !== $hp_value ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'honeypot_filled' ) ) );
-			return $this->spam_result( 'Dynamic honeypot field is filled.' );
+			return $this->spam_result( __( 'Dynamic honeypot field is filled.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
-		if ( '1' !== $js ) {
-			$this->consume_token( $token );
-			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'js_marker_missing' ) ) );
-			return $this->spam_result( 'JavaScript marker was not set.' );
-		}
+		if ( isset( $token_data['protocol'] ) && in_array( $token_data['protocol'], array( 3, 4 ), true ) ) {
+			$values = isset( $token_data['control_values'] ) && is_array( $token_data['control_values'] ) ? $token_data['control_values'] : array();
+			$markers = array( self::Q_FIELD => $q, self::JS_FIELD => $js, self::Y_FIELD => $y, self::D_FIELD => $d );
+			foreach ( $markers as $key => $value ) {
+				if ( ! isset( $values[ $key ] ) || ! is_string( $values[ $key ] ) || ! hash_equals( $values[ $key ], $value ) ) {
+					$this->consume_token( $token );
+					$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'control_markers_mismatch' ) ) );
+					return $this->spam_result( __( 'Anti-spam control values do not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) );
+				}
+			}
+		} else {
+			if ( '1' !== $js ) {
+				$this->consume_token( $token );
+				$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'js_marker_missing' ) ) );
+				return $this->spam_result( __( 'JavaScript marker was not set.', 'berestov-anti-spam-for-contact-form-7' ) );
+			}
 
-		if ( $year !== $q || $year !== $y || $year !== $d ) {
-			$this->consume_token( $token );
-			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'year_markers_mismatch' ) ) );
-			return $this->spam_result( 'JavaScript time markers do not match the current year.' );
+			if ( $year !== $q || $year !== $y || $year !== $d ) {
+				$this->consume_token( $token );
+				$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'year_markers_mismatch' ) ) );
+				return $this->spam_result( __( 'JavaScript time markers do not match the current year.', 'berestov-anti-spam-for-contact-form-7' ) );
+			}
 		}
 
 		if ( '1' !== $behavior || '' === $behavior_mode ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'behavior_marker_missing' ) ) );
-			return $this->spam_result( 'Behavior marker was not set.' );
+			return $this->spam_result( __( 'Behavior marker was not set.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( ! in_array( $behavior_mode, $this->allowed_behavior_modes(), true ) ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'behavior_mode_invalid' ) ) );
-			return $this->spam_result( 'Behavior marker mode is invalid.' );
+			return $this->spam_result( __( 'Behavior marker mode is invalid.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		if ( $ts <= 0 ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'timestamp_missing' ) ) );
-			return $this->spam_result( 'Submission timestamp is missing.' );
+			return $this->spam_result( __( 'Submission timestamp is missing.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		$submit_age = time() - $ts;
 		$context['submit_age'] = $submit_age;
-		if ( $submit_age < $this->min_submit_age() || $submit_age > $this->max_age() ) {
+		if ( $submit_age < 0 || $submit_age > $this->max_age() || ( isset( $token_data['issued_at'] ) && $ts !== (int) $token_data['created'] ) ) {
 			$this->consume_token( $token );
 			$this->log_debug( 'check_request_spam', array_merge( $context, array( 'reason' => 'submit_age_out_of_range' ) ) );
-			return $this->spam_result( 'Submission timestamp is outside the accepted age window.' );
+			return $this->spam_result( __( 'Submission timestamp is outside the accepted age window.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
 
 		$this->log_debug( 'check_request_pass', $context );
 		return $result;
 	}
-
-	private function build_debug_context( $context ) {
-		$context['request_uri'] = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '';
-		$context['method'] = isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '';
-		$context['doing_ajax'] = ( defined( 'DOING_AJAX' ) && DOING_AJAX ) ? '1' : '0';
-		$context['is_admin'] = is_admin() ? '1' : '0';
-		$context['remote_addr'] = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
-		$context['user_agent'] = isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '';
-		$context['post_keys'] = implode( ',', array_keys( $this->get_request_data()['post'] ) );
-		return $context;
-	}
-
 
 	public function finalize_pending_stats() {
 		if ( $this->pending_pass_stats ) {
@@ -943,72 +948,7 @@ class BASCF7_Antispam {
 	}
 
 	private function log_debug( $event, $context ) {
-		if ( ! $this->is_debug_enabled() ) {
-			return;
-		}
-
-		if ( ! is_array( $context ) ) {
-			$context = array( 'value' => (string) $context );
-		}
-
-		$payload = array(
-			'event' => sanitize_key( (string) $event ),
-			'time'  => gmdate( 'c' ),
-			'data'  => $context,
-		);
-
-		$line = 'BASCF7_DEBUG ' . wp_json_encode( $payload ) . "\n";
-		$this->write_debug_log( $line );
-	}
-
-	private function write_debug_log( $line ) {
-		if ( ! function_exists( 'WP_Filesystem' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-		}
-
-		if ( ! function_exists( 'WP_Filesystem' ) ) {
-			return false;
-		}
-
-		global $wp_filesystem;
-
-		if ( ! WP_Filesystem() || ! is_object( $wp_filesystem ) ) {
-			return false;
-		}
-
-		$dir = trailingslashit( BASCF7_DIR ) . 'logs';
-		$file = trailingslashit( $dir ) . 'bascf7-debug.log';
-		$index_file = trailingslashit( $dir ) . 'index.php';
-		$htaccess_file = trailingslashit( $dir ) . '.htaccess';
-
-		if ( ! $wp_filesystem->is_dir( $dir ) ) {
-			if ( ! $wp_filesystem->mkdir( $dir, FS_CHMOD_DIR ) ) {
-				return false;
-			}
-		}
-
-		if ( ! $wp_filesystem->exists( $index_file ) ) {
-			$wp_filesystem->put_contents( $index_file, "<?php\n", FS_CHMOD_FILE );
-		}
-
-		if ( ! $wp_filesystem->exists( $htaccess_file ) ) {
-			$wp_filesystem->put_contents( $htaccess_file, "<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\nOrder allow,deny\nDeny from all\n</IfModule>\n", FS_CHMOD_FILE );
-		}
-
-		$current = '';
-		if ( $wp_filesystem->exists( $file ) ) {
-			$current = $wp_filesystem->get_contents( $file );
-			if ( false === $current ) {
-				$current = '';
-			}
-		}
-
-		$max_size = 1048576;
-		if ( strlen( $current ) > $max_size ) {
-			$current = substr( $current, -524288 );
-		}
-
-		return (bool) $wp_filesystem->put_contents( $file, $current . $line, FS_CHMOD_FILE );
+		BASCF7_Core::log_debug( $event, $context );
 	}
 
 	private function spam_result( $reason ) {

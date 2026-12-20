@@ -12,7 +12,8 @@ class BASCF7_Comments {
 	private $request_data = null;
 	private $request_fields = null;
 	private $challenge_cache = array();
-	private $stats_counted = false;
+	private $token_claimed = false;
+	private $pending_post_id = 0;
 
 	public function init() {
 		add_action( 'comment_form_after_fields', array( $this, 'render_controls' ) );
@@ -46,17 +47,22 @@ class BASCF7_Comments {
 			'publicUrl' => home_url( '/' ),
 			'action' => BASCF7_Antispam::AJAX_ACTION,
 			'frontAction' => BASCF7_Antispam::FRONT_ACTION,
+			'nonce' => wp_create_nonce( BASCF7_Antispam::AJAX_ACTION ),
+			'refreshError' => __( 'Could not refresh form protection. Please try again.', 'berestov-anti-spam-for-contact-form-7' ),
+			'changedError' => __( 'The form has changed. Please submit it again.', 'berestov-anti-spam-for-contact-form-7' ),
 			'maxAge' => BASCF7_Core::max_age(),
-			'refreshEvents' => array( 'wpcf7invalid','wpcf7spam','wpcf7mailsent','wpcf7mailfailed' ),
+			'minAge' => BASCF7_Core::min_submit_age(),
+			'refreshEvents' => array( 'wpcf7invalid','wpcf7spam','wpcf7mailsent','wpcf7mailfailed','wpcf7aborted' ),
 		) );
 	}
 
 	private function controls_html( $unit_tag, $challenge ) {
-		$controls  = '<span class="bascf7-controls" data-bascf7-controls="1" data-bascf7-unit-tag="' . esc_attr( $unit_tag ) . '" data-bascf7-ready="1">';
+		$items = $challenge ? $challenge['items'] : BASCF7_Core::placeholder_items();
+		$controls  = '<span class="bascf7-controls" data-bascf7-controls="1" data-bascf7-unit-tag="' . esc_attr( $unit_tag ) . '" data-bascf7-ready="' . ( $challenge ? '1' : '0' ) . '">';
 		$controls .= '<span style="display:none !important; visibility:hidden !important; margin:0 !important; padding:0 !important; position:absolute !important; left:-9999px !important;" aria-hidden="true">';
-		$controls .= '<input type="text" data-bascf7-field="1" name="' . esc_attr( $challenge['items'][0][0] ) . '" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false" inputmode="text" tabindex="-1" />';
+		$controls .= '<input type="text" data-bascf7-field="1" name="' . esc_attr( $items[0][0] ) . '" value="" autocomplete="new-password" autocapitalize="off" spellcheck="false" inputmode="text" tabindex="-1" />';
 		$controls .= '</span>';
-		foreach ( array_slice( $challenge['items'], 1 ) as $item ) {
+		foreach ( array_slice( $items, 1 ) as $item ) {
 			$controls .= '<input type="hidden" data-bascf7-field="1" name="' . esc_attr( $item[0] ) . '" value="' . esc_attr( $item[1] ) . '" />';
 		}
 		$controls .= '</span>';
@@ -130,7 +136,12 @@ class BASCF7_Comments {
 				continue;
 			}
 			$bascf7_value = wp_unslash( $_POST[ $posted_key ] );
-			$this->request_data['post'][ $bascf7_key ] = is_array( $bascf7_value ) ? '' : sanitize_text_field( $bascf7_value );
+			if ( ! is_string( $bascf7_value ) ) {
+				continue;
+			}
+			$this->request_data['post'][ $bascf7_key ] = in_array( $bascf7_key, BASCF7_Core::field_keys(), true )
+				? BASCF7_Core::validate_control_value( $bascf7_key, $bascf7_value )
+				: ( preg_match( '/^[0-9]{1,20}$/D', $bascf7_value ) ? $bascf7_value : '' );
 		}
 
 		$bascf7_hp_name = isset( $this->request_data['post'][ BASCF7_Antispam::HP_NAME_FIELD ] ) ? $this->sanitize_hp_name( $this->request_data['post'][ BASCF7_Antispam::HP_NAME_FIELD ] ) : '';
@@ -138,8 +149,7 @@ class BASCF7_Comments {
 			// phpcs:ignore WordPress.Security.NonceVerification.Missing -- Public comment anti-spam request, validated dynamic honeypot key check only.
 			if ( isset( $_POST[ $bascf7_hp_name ] ) ) {
 				// phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotValidated, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Public comment anti-spam request, validated dynamic honeypot key sanitized below.
-				$bascf7_value = wp_unslash( $_POST[ $bascf7_hp_name ] );
-				$this->request_data['post'][ $bascf7_hp_name ] = is_array( $bascf7_value ) ? '' : sanitize_text_field( $bascf7_value );
+				$this->request_data['post'][ $bascf7_hp_name ] = is_string( $_POST[ $bascf7_hp_name ] ) && '' === trim( wp_unslash( $_POST[ $bascf7_hp_name ] ), " \t\n\r" ) ? '' : '1';
 			}
 		}
 
@@ -207,7 +217,7 @@ class BASCF7_Comments {
 		$this->consume_token( $this->sanitize_token( $this->request_post( BASCF7_Antispam::TOKEN_FIELD ) ) );
 	}
 
-	private function check_request() {
+	private function check_request( $post_id ) {
 		$unit_tag = preg_replace( '/[^-_:a-zA-Z0-9]/', '', (string) $this->request_post( self::COMMENT_UNIT_TAG_FIELD ) );
 		$token = $this->sanitize_token( $this->request_post( BASCF7_Antispam::TOKEN_FIELD ) );
 		$token_data = $this->get_token_data( $token );
@@ -215,131 +225,119 @@ class BASCF7_Comments {
 		$expected = $token_data && isset( $token_data['field_names']['honeypot'] ) ? $token_data['field_names']['honeypot'] : $this->honeypot_name( $unit_tag, $token );
 		$year = $token_data && isset( $token_data['created'] ) && is_numeric( $token_data['created'] )
 			? gmdate( 'Y', (int) $token_data['created'] ) : gmdate( 'Y' );
-		if ( ! $token_data ) { return $this->spam_result( 'Missing or expired anti-spam token.' ); }
-		if ( isset( $token_data['field_names'] ) && $this->request_fields !== $token_data['field_names'] ) { return $this->spam_result( 'Honeypot marker does not match the issued token.' ); }
-		if ( empty( $token_data['unit_tag'] ) || $unit_tag !== preg_replace( '/[^-_:a-zA-Z0-9]/', '', (string) $token_data['unit_tag'] ) ) { $this->consume_token( $token ); return $this->spam_result( 'Form marker does not match the issued token.' ); }
-		$token_age = time() - (int) $token_data['created'];
-		if ( $token_age < 0 || $token_age > $this->max_age() ) { $this->consume_token( $token ); return $this->spam_result( 'Issued token is outside the accepted age window.' ); }
-		if ( '' === $hp_name || $expected !== $hp_name ) { $this->consume_token( $token ); return $this->spam_result( 'Honeypot marker does not match the issued token.' ); }
+		if ( ! $token_data ) { return $this->spam_result( __( 'Missing or expired anti-spam token.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+		if ( isset( $token_data['field_names'] ) && $this->request_fields !== $token_data['field_names'] ) { return $this->spam_result( __( 'Honeypot marker does not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+		if ( empty( $token_data['unit_tag'] ) || $unit_tag !== preg_replace( '/[^-_:a-zA-Z0-9]/', '', (string) $token_data['unit_tag'] ) ) { $this->consume_token( $token ); return $this->spam_result( __( 'Form marker does not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+		if ( ! $post_id || 'comment-form-' . $post_id !== $unit_tag ) {
+			return $this->spam_result( __( 'The comment form does not match this post.', 'berestov-anti-spam-for-contact-form-7' ) );
+		}
+		$token_age = BASCF7_Core::token_age( $token_data );
+		if ( $token_age < $this->min_submit_age() || $token_age > $this->max_age() ) { $this->consume_token( $token ); return $this->spam_result( __( 'Issued token is outside the accepted age window.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+		if ( '' === $hp_name || $expected !== $hp_name ) { $this->consume_token( $token ); return $this->spam_result( __( 'Honeypot marker does not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) ); }
 		if ( ! isset( $_POST[ $expected ] ) || ! is_string( $_POST[ $expected ] ) ) {
 			$this->consume_token( $token );
 			return $this->spam_result( __( 'Dynamic honeypot field is missing.', 'berestov-anti-spam-for-contact-form-7' ) );
 		}
-		if ( '' !== trim( (string) $this->request_post( $expected ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'Dynamic honeypot field is filled.' ); }
-		if ( '1' !== trim( (string) $this->request_post( BASCF7_Antispam::JS_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'JavaScript marker was not set.' ); }
-		if ( $year !== trim( (string) $this->request_post( BASCF7_Antispam::Q_FIELD ) ) || $year !== trim( (string) $this->request_post( BASCF7_Antispam::Y_FIELD ) ) || $year !== trim( (string) $this->request_post( BASCF7_Antispam::D_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'JavaScript time markers do not match the current year.' ); }
-		if ( '1' !== trim( (string) $this->request_post( BASCF7_Antispam::B_FIELD ) ) || '' === $this->sanitize_behavior_mode( $this->request_post( BASCF7_Antispam::BM_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( 'Behavior marker was not set.' ); }
+		if ( '' !== trim( (string) $this->request_post( $expected ) ) ) { $this->consume_token( $token ); return $this->spam_result( __( 'Dynamic honeypot field is filled.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+		if ( isset( $token_data['protocol'] ) && in_array( $token_data['protocol'], array( 3, 4 ), true ) ) {
+			$values = isset( $token_data['control_values'] ) && is_array( $token_data['control_values'] ) ? $token_data['control_values'] : array();
+			foreach ( array( BASCF7_Antispam::Q_FIELD, BASCF7_Antispam::JS_FIELD, BASCF7_Antispam::Y_FIELD, BASCF7_Antispam::D_FIELD ) as $key ) {
+				if ( ! isset( $values[ $key ] ) || ! is_string( $values[ $key ] ) || ! hash_equals( $values[ $key ], trim( (string) $this->request_post( $key ) ) ) ) {
+					$this->consume_token( $token );
+					return $this->spam_result( __( 'Anti-spam control values do not match the issued token.', 'berestov-anti-spam-for-contact-form-7' ) );
+				}
+			}
+		} else {
+			if ( '1' !== trim( (string) $this->request_post( BASCF7_Antispam::JS_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( __( 'JavaScript marker was not set.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+			if ( $year !== trim( (string) $this->request_post( BASCF7_Antispam::Q_FIELD ) ) || $year !== trim( (string) $this->request_post( BASCF7_Antispam::Y_FIELD ) ) || $year !== trim( (string) $this->request_post( BASCF7_Antispam::D_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( __( 'JavaScript time markers do not match the current year.', 'berestov-anti-spam-for-contact-form-7' ) ); }
+		}
+		if ( '1' !== trim( (string) $this->request_post( BASCF7_Antispam::B_FIELD ) ) || '' === $this->sanitize_behavior_mode( $this->request_post( BASCF7_Antispam::BM_FIELD ) ) ) { $this->consume_token( $token ); return $this->spam_result( __( 'Behavior marker was not set.', 'berestov-anti-spam-for-contact-form-7' ) ); }
 		$ts = absint( $this->request_post( BASCF7_Antispam::TS_FIELD ) );
-		if ( $ts <= 0 ) { $this->consume_token( $token ); return $this->spam_result( 'Submission timestamp is missing.' ); }
+		if ( $ts <= 0 ) { $this->consume_token( $token ); return $this->spam_result( __( 'Submission timestamp is missing.', 'berestov-anti-spam-for-contact-form-7' ) ); }
 		$submit_age = time() - $ts;
-		if ( $submit_age < $this->min_submit_age() || $submit_age > $this->max_age() ) { $this->consume_token( $token ); return $this->spam_result( 'Submission timestamp is outside the accepted age window.' ); }
+		if ( $submit_age < 0 || $submit_age > $this->max_age() || ( isset( $token_data['issued_at'] ) && $ts !== (int) $token_data['created'] ) ) { $this->consume_token( $token ); return $this->spam_result( __( 'Submission timestamp is outside the accepted age window.', 'berestov-anti-spam-for-contact-form-7' ) ); }
 		return array( 'spam' => false, 'reason' => '' );
 	}
 
+	private function has_comment_fields() {
+		foreach ( array_keys( $_POST ) as $key ) {
+			if ( self::COMMENT_UNIT_TAG_FIELD === $key || BASCF7_Antispam::TOKEN_FIELD === $key
+				|| ( is_string( $key ) && preg_match( '/^_?f[a-f0-9]{20}$/D', $key ) ) ) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public function preprocess_comment( $commentdata ) {
-		if ( ! $this->is_enabled() || is_admin() ) {
+		if ( ! $this->is_enabled() || ( is_admin() && ! wp_doing_ajax() ) ) {
 			return $commentdata;
 		}
-		$result = $this->check_request();
-		BASCF7_Stats::record( 'comments', ! empty( $result['spam'] ) );
+		if ( wp_doing_ajax() && ! $this->has_comment_fields() ) {
+			return $commentdata;
+		}
+		$post_id = isset( $commentdata['comment_post_ID'] ) ? absint( $commentdata['comment_post_ID'] ) : 0;
+		$result = $this->check_request( $post_id );
 		if ( empty( $result['spam'] ) ) {
-			$this->log_debug( 'comment_check_pass', $this->build_log_context( $result ) );
+			$this->token_claimed = false;
+			$this->pending_post_id = $post_id;
+			add_filter( 'pre_comment_approved', array( $this, 'claim_comment_token' ), PHP_INT_MAX, 2 );
 			return $commentdata;
 		}
+		BASCF7_Stats::record( 'comments', true );
 		$this->log_debug( 'comment_check_spam', $this->build_log_context( $result ) );
 		$this->consume_current_request_token();
 		wp_die( esc_html( $this->comment_block_message( $result ) ), esc_html__( 'Comment blocked', 'berestov-anti-spam-for-contact-form-7' ), array( 'response' => 403 ) );
 	}
 
+	public function claim_comment_token( $approved, $commentdata ) {
+		remove_filter( 'pre_comment_approved', array( $this, 'claim_comment_token' ), PHP_INT_MAX );
+		if ( is_wp_error( $approved ) ) {
+			return $approved;
+		}
+
+		if ( ! isset( $commentdata['comment_post_ID'] ) || $this->pending_post_id !== absint( $commentdata['comment_post_ID'] ) ) {
+			BASCF7_Stats::record( 'comments', true );
+			$this->consume_current_request_token();
+			return new WP_Error( 'bascf7_post', __( 'The comment form does not match this post.', 'berestov-anti-spam-for-contact-form-7' ), 403 );
+		}
+		$context = $this->build_log_context( array() );
+		$claimed = BASCF7_Core::claim_token( $this->request_post( BASCF7_Antispam::TOKEN_FIELD ) );
+		BASCF7_Stats::record( 'comments', true !== $claimed );
+		if ( true !== $claimed ) {
+			$reason = false === $claimed
+				? __( 'Anti-spam token has already been used.', 'berestov-anti-spam-for-contact-form-7' )
+				: __( 'Could not verify the anti-spam token. Please try again.', 'berestov-anti-spam-for-contact-form-7' );
+			$context['reason'] = $reason;
+			$this->log_debug( 'comment_check_spam', $context );
+			return new WP_Error( 'bascf7_token', $this->comment_block_message( $this->spam_result( $reason ) ), 403 );
+		}
+		$this->token_claimed = true;
+		$this->log_debug( 'comment_check_pass', $context );
+		return $approved;
+	}
+
 	private function build_log_context( $result ) {
+		if ( ! BASCF7_Core::is_debug_enabled() ) {
+			return array();
+		}
 		$token = $this->sanitize_token( $this->request_post( BASCF7_Antispam::TOKEN_FIELD ) );
-		$unit_tag = preg_replace( '/[^-_:a-zA-Z0-9]/', '', (string) $this->request_post( self::COMMENT_UNIT_TAG_FIELD ) );
-		$hp_name = $this->sanitize_hp_name( $this->request_post( BASCF7_Antispam::HP_NAME_FIELD ) );
-		$expected = $this->honeypot_name( $unit_tag, $token );
-		$token_data = $this->get_token_data( $token );
-		$post_keys = array_keys( isset( $this->get_request_data()['post'] ) && is_array( $this->get_request_data()['post'] ) ? $this->get_request_data()['post'] : array() );
+		$data = $this->get_token_data( $token );
 		$ts = absint( $this->request_post( BASCF7_Antispam::TS_FIELD ) );
-		$submit_age = $ts > 0 ? ( time() - $ts ) : -1;
 		return array(
-			'unit_tag' => $unit_tag,
 			'token_present' => '' !== $token ? '1' : '0',
-			'token_length' => strlen( $token ),
-			'token_found' => $token_data ? '1' : '0',
-			'hp_name' => $hp_name,
-			'expected_hp_name' => $expected,
-			'js' => trim( (string) $this->request_post( BASCF7_Antispam::JS_FIELD ) ),
-			'q' => trim( (string) $this->request_post( BASCF7_Antispam::Q_FIELD ) ),
-			'y' => trim( (string) $this->request_post( BASCF7_Antispam::Y_FIELD ) ),
-			'd' => trim( (string) $this->request_post( BASCF7_Antispam::D_FIELD ) ),
-			'behavior' => trim( (string) $this->request_post( BASCF7_Antispam::B_FIELD ) ),
-			'behavior_mode' => trim( (string) $this->request_post( BASCF7_Antispam::BM_FIELD ) ),
-			'ts' => $ts,
-			'request_uri' => isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ) : '',
-			'method' => isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) : '',
-			'is_admin' => is_admin() ? '1' : '0',
-			'remote_addr' => isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '',
-			'user_agent' => isset( $_SERVER['HTTP_USER_AGENT'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_USER_AGENT'] ) ) : '',
-			'post_keys' => implode( ',', $post_keys ),
-			'token_created' => $token_data && isset( $token_data['created'] ) ? absint( $token_data['created'] ) : 0,
-			'token_age' => $token_data && isset( $token_data['created'] ) ? ( time() - absint( $token_data['created'] ) ) : -1,
-			'honeypot_filled' => '' !== trim( (string) $this->request_post( $expected ) ) ? '1' : '0',
-			'submit_age' => $submit_age,
-			'reason' => isset( $result['reason'] ) ? (string) $result['reason'] : '',
+			'token_length'  => strlen( $token ),
+			'token_found'   => $data ? '1' : '0',
+			'token_age'     => BASCF7_Core::token_age( $data ),
+			'submit_age'    => $ts > 0 ? time() - $ts : -1,
+			'doing_ajax'    => wp_doing_ajax() ? '1' : '0',
+			'is_admin'      => is_admin() ? '1' : '0',
+			'reason'        => isset( $result['reason'] ) ? (string) $result['reason'] : '',
 		);
 	}
 
 	private function log_debug( $event, $data ) {
-		if ( '1' !== (string) get_option( BASCF7_Admin::OPTION_DEBUG, '0' ) ) {
-			return;
-		}
-		$payload = array(
-			'event' => (string) $event,
-			'time' => gmdate( 'c' ),
-			'data' => is_array( $data ) ? $data : array(),
-		);
-		$line = 'BASCF7_DEBUG ' . wp_json_encode( $payload ) . "\n";
-		$this->write_debug_log( $line );
-	}
-
-	private function write_debug_log( $line ) {
-		if ( ! function_exists( 'WP_Filesystem' ) ) {
-			require_once ABSPATH . 'wp-admin/includes/file.php';
-		}
-		if ( ! function_exists( 'WP_Filesystem' ) ) {
-			return false;
-		}
-		global $wp_filesystem;
-		if ( ! WP_Filesystem() || ! is_object( $wp_filesystem ) ) {
-			return false;
-		}
-		$dir = trailingslashit( BASCF7_DIR ) . 'logs';
-		if ( ! $wp_filesystem->is_dir( $dir ) ) {
-			$wp_filesystem->mkdir( $dir, FS_CHMOD_DIR );
-		}
-		if ( ! $wp_filesystem->is_dir( $dir ) ) {
-			return false;
-		}
-		$index_file = trailingslashit( $dir ) . 'index.php';
-		if ( ! $wp_filesystem->exists( $index_file ) ) {
-			$wp_filesystem->put_contents( $index_file, "<?php\n", FS_CHMOD_FILE );
-		}
-		$htaccess_file = trailingslashit( $dir ) . '.htaccess';
-		if ( ! $wp_filesystem->exists( $htaccess_file ) ) {
-			$wp_filesystem->put_contents( $htaccess_file, "Deny from all\n", FS_CHMOD_FILE );
-		}
-		$log_file = trailingslashit( $dir ) . 'bascf7-debug.log';
-		$existing = '';
-		if ( $wp_filesystem->exists( $log_file ) ) {
-			$existing = $wp_filesystem->get_contents( $log_file );
-			if ( ! is_string( $existing ) ) {
-				$existing = '';
-			}
-		}
-		$max_bytes = 1048576;
-		if ( strlen( $existing ) > $max_bytes ) {
-			$existing = substr( $existing, -524288 );
-		}
-		return (bool) $wp_filesystem->put_contents( $log_file, $existing . $line, FS_CHMOD_FILE );
+		BASCF7_Core::log_debug( $event, $data );
 	}
 
 	private function comment_block_message( $result ) {
@@ -351,7 +349,7 @@ class BASCF7_Comments {
 	}
 
 	public function comment_post( $comment_id, $approved, $commentdata ) {
-		if ( ! $this->is_enabled() ) {
+		if ( ! $this->is_enabled() || $this->token_claimed || ! $this->pending_post_id ) {
 			return;
 		}
 		$this->consume_current_request_token();

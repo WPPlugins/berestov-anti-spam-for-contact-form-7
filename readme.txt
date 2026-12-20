@@ -4,7 +4,7 @@ Tags: contact form 7, anti-spam, spam protection, forms, cf7
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.0
-Stable tag: 1.0.43
+Stable tag: 1.0.52
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 Donate link: https://www.myetherwallet.com/#send/0x37385DA1388F2921583d4750FB44Def7D76cAb23
@@ -46,7 +46,60 @@ No. It integrates through hooks and front-end injection only.
 
 Yes. The script requests a fresh anti-spam challenge for rendered forms, so cached HTML is less likely to cause stale hidden values.
 
+= How can custom form controls and integrations report changes? =
+
+Form-associated custom elements should emit a bubbling, composed input or change event when their value changes. Set data-bascf7-revision to a non-empty revision and update it on each change to submitted data (including files), or set data-bascf7-state="value" if the scalar value property represents all submitted data. With either contract, events that leave the state unchanged do not cancel a pending submission. Unmarked controls are handled conservatively.
+
+CF7 integrations can mark an individual technical hidden input with data-bascf7-async-field set to its exact name, starting with an underscore. Use this only for asynchronously updated integration data, not for user data or form markers. Core CF7 and anti-spam markers cannot be excluded this way.
+
+= Where is the diagnostic log? =
+
+The log is stored in logs/bascf7-debug.php in the plugin directory. Read it through the filesystem, not over HTTP. Existing bascf7-debug.log files are migrated on the next settings save or log write if the filesystem allows it. Check that the old file is gone and that the server denies direct access to diagnostic files. A temporary bascf7-debug-pending.php file may remain after a write or cleanup failure. Leave it in place for automatic recovery.
+
 == Changelog ==
+
+= 1.0.52 =
+* Fixed diagnostic log updates when temporary file removal fails.
+* Reduced diagnostic log memory usage.
+
+= 1.0.51 =
+* Improved diagnostic log recovery and legacy migration.
+* Fixed logging option handling and multisite log locking.
+
+= 1.0.50 =
+* Fixed deferred submissions for custom controls with unchanged declared state.
+* Hardened the diagnostic log and added legacy log migration.
+
+= 1.0.49 =
+* Fixed deferred submissions with custom form controls and files.
+* Rechecked challenge values immediately before deferred submission.
+* Added explicit support for asynchronous integration fields.
+
+= 1.0.48 =
+* Fixed submission retries with CF7 reCAPTCHA and Turnstile.
+* Restored damaged challenge values before submission.
+* Added submission state checks for form-associated custom elements.
+
+= 1.0.47 =
+* Fixed deferred submissions, cancellation and submit button handling.
+* Improved recovery when protection refresh fails.
+* Tightened control field validation and improved settings and statistics writes.
+
+= 1.0.46 =
+* Fixed form retries on cached pages and added a notice when protection cannot be refreshed.
+* Checked comments against the target post and fixed missed statistics updates.
+* Tightened request validation and reduced the data written to debug logs.
+* Fixed a conflict with other forms on the same page.
+
+= 1.0.45 =
+* Enforced a 1.5-second minimum token age on the server.
+* Strengthened single-use checks for forms and comments.
+* Fixed duplicate submissions during challenge refresh.
+* Removed the full field map from new challenge responses.
+
+= 1.0.44 =
+* Randomized challenge response ordering and bound opaque checks to issued tokens.
+* Improved token consumption and refresh before challenge expiry.
 
 = 1.0.43 =
 * Consolidated the frontend script into a single versioned asset.
@@ -147,6 +200,34 @@ Yes. The script requests a fresh anti-spam challenge for rendered forms, so cach
 * Initial release.
 
 == Upgrade Notice ==
+
+= 1.0.52 =
+Improves diagnostic log reliability on memory-constrained servers.
+
+= 1.0.51 =
+Save settings to check the diagnostic log and retry any pending migration.
+
+= 1.0.50 =
+Save settings to migrate existing logs. Verify the old log is gone and clear page and script caches.
+
+= 1.0.49 =
+Clear page and script caches after updating.
+
+= 1.0.48 =
+Clear page and script caches after updating.
+
+= 1.0.47 =
+Clear page and script caches after updating.
+
+= 1.0.46 =
+Clear page and script caches after updating.
+
+= 1.0.45 =
+Clear page and script caches after updating.
+
+= 1.0.44 =
+Improves challenge integrity and expiry handling.
+
 
 = 1.0.43 =
 Uses a single versioned frontend script.

@@ -3,7 +3,7 @@
  * Plugin Name: Berestov Anti-spam for Contact Form 7
  * Plugin URI:  https://wordpress.org/plugins/berestov-anti-spam-for-contact-form-7/
  * Description: Adds a lightweight anti-spam layer to Contact Form 7 using a dynamic honeypot, one-time token, JavaScript marker, behavior marker, and time window checks.
- * Version: 1.0.43
+ * Version: 1.0.52
  * Author:      Andrey Berestov
  * Author URI:  https://profiles.wordpress.org/andreyberestov
  * Donate link: https://www.myetherwallet.com/#send/0x37385DA1388F2921583d4750FB44Def7D76cAb23
@@ -20,7 +20,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 if ( ! defined( 'BASCF7_VERSION' ) ) {
-	$bascf7_plugin_version = '1.0.43';
+	$bascf7_plugin_version = '1.0.52';
 
 	if ( function_exists( 'get_file_data' ) ) {
 		$bascf7_plugin_header = get_file_data( __FILE__, array( 'Version' => 'Version' ) );
